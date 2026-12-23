@@ -32,10 +32,11 @@ module Agents
       assert_equal [ "claude-sonnet-4-5" ], stat.models
     end
 
-    test "Codex's response.completed event" do
+    # Codex reports a call's input with the cached tokens in it.
+    test "Codex's response.completed event, with the cached tokens counted apart" do
       stat = ingest(CodexAdapter.new, "codex")
 
-      assert_equal INPUT, stat.input_tokens
+      assert_equal INPUT - CACHE_READ, stat.input_tokens
       assert_equal OUTPUT, stat.output_tokens
       assert_equal CACHE_READ, stat.cache_read_tokens
       assert_equal [ "gpt-5" ], stat.models

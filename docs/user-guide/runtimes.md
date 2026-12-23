@@ -78,7 +78,7 @@ the numbers come from depends on the runtime:
 | ----------------- | ------------------------------------------------------------------------------------------ |
 | `claude_code`     | OpenTelemetry, streamed during the session.                                                |
 | `cursor_cli`      | What Cursor bills, Cursor's token rate on Teams plans included: its usage API, read at cleanup for the session's own chats, its subagents' included. |
-| `codex`           | OpenTelemetry, streamed; the proxy log at cleanup as a fallback.                           |
+| `codex`           | OpenTelemetry, streamed; the proxy log at cleanup as a fallback. Codex reports tokens only, so they are priced at OpenAI's standard API rates, for a ChatGPT login too; a model without a configured price records 0. |
 | `gemini_cli`      | OpenTelemetry, streamed.                                                                   |
 | `antigravity_cli` | Per-model token totals from `agy`'s conversation transcripts, read at cleanup, priced from each model's configured pricing. |
 | `grok`            | The session's proxy log, priced from the xAI model catalogue.                              |

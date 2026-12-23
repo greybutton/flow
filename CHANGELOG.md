@@ -25,6 +25,8 @@ governance, community health — carry none.
 
 ### Fixed
 
+- **Sessions & Runs**: Codex sessions show what they cost. They always showed $0.00, because Codex reports tokens and no price; the tokens are now priced at OpenAI's standard API rates, for a ChatGPT login too. Sessions recorded before this release keep $0.00.
+- **Sessions & Runs**: a Codex session's tokens count its cached input once. It was counted twice, as input and as cache reads, which nearly doubled the total of a session that reads mostly from the cache. Sessions recorded before this release keep their old totals.
 - **Profile**: a Claude Design connection that can no longer be renewed does not switch off the Claude Code login it was added to. Sessions and workflows used to stop with "Your Claude Code login has expired", minutes after a new sign-in too.
 - **Admin**: the dashboard's billable hours and expected revenue no longer include hours from before a company added a card. They count only what Stripe took for that company.
 - **Admin**: the dashboard's billable hours now include the last usage of a subscription that ended, by card or through AWS Marketplace.

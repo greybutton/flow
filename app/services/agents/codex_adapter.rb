@@ -51,6 +51,35 @@ module Agents
     # that fail this fall back to the config.toml entry alone.
     CLI_TRUSTABLE_WORKSPACE_FORMAT = %r{\A/[A-Za-z0-9_/-]+\z}
 
+    # OpenAI's standard API rates in USD per million tokens
+    # (https://developers.openai.com/api/docs/pricing). Codex reports tokens and never a
+    # price, and a ChatGPT plan bills no session on its own, so a session's cost is what
+    # its tokens would cost on the API.
+    MODEL_PRICING = {
+      "gpt-6.3-astra" => { input: 8.00, cache_read: 0.40, cache_write: 10.00, output: 40.00, long_context: true },
+      "gpt-6.2-astra" => { input: 8.00, cache_read: 0.40, cache_write: 10.00, output: 40.00, long_context: true },
+      "gpt-6-astra" => { input: 10.00, cache_read: 1.00, cache_write: 12.50, output: 50.00, long_context: true },
+      "gpt-6.2-sol" => { input: 2.00, cache_read: 0.10, cache_write: 2.50, output: 10.00, long_context: true },
+      "gpt-6.1-sol" => { input: 2.00, cache_read: 0.10, cache_write: 2.50, output: 10.00, long_context: true },
+      "gpt-6-sol" => { input: 2.00, cache_read: 0.20, cache_write: 2.50, output: 10.00, long_context: true },
+      "gpt-6.1-terra" => { input: 1.00, cache_read: 0.05, cache_write: 1.25, output: 5.00, long_context: true },
+      "gpt-6-luna" => { input: 0.10, cache_read: 0.01, cache_write: 0.125, output: 0.50, long_context: true },
+      "gpt-5.6-sol" => { input: 5.00, cache_read: 0.50, cache_write: 6.25, output: 30.00, long_context: true },
+      "gpt-5.6-terra" => { input: 2.00, cache_read: 0.20, cache_write: 2.50, output: 12.00, long_context: true },
+      "gpt-5.6-luna" => { input: 0.20, cache_read: 0.02, cache_write: 0.25, output: 1.20, long_context: true },
+      # Before GPT-5.6 a cache write costs what any other input does.
+      "gpt-5.5" => { input: 5.00, cache_read: 0.50, cache_write: 5.00, output: 30.00, long_context: true },
+      "gpt-5.4" => { input: 2.50, cache_read: 0.25, cache_write: 2.50, output: 15.00, long_context: true },
+      "gpt-5.4-mini" => { input: 0.75, cache_read: 0.075, cache_write: 0.75, output: 4.50 },
+      "gpt-5.3-codex" => { input: 1.75, cache_read: 0.175, cache_write: 1.75, output: 14.00 }
+    }.freeze
+
+    # A request with more input than this, cached input included, is billed at the
+    # long-context rates as a whole.
+    LONG_CONTEXT_THRESHOLD = 272_000
+    LONG_CONTEXT_INPUT_MULTIPLIER = 2.0
+    LONG_CONTEXT_OUTPUT_MULTIPLIER = 1.5
+
     def self.default_config_paths
       [ "~/.codex/config.toml", "AGENTS.md" ]
     end
@@ -572,14 +601,12 @@ module Agents
       [ {
         "model" => model,
         "timestamp" => timestamp,
-        "tokenUsage" => {
-          "inputTokens" => totals["input"].to_i,
-          "outputTokens" => totals["output"].to_i,
-          "cacheReadTokens" => totals["cached_input"].to_i,
-          "cacheWriteTokens" => 0,
-          "reasoningTokens" => totals["reasoning_output"].to_i,
-          "totalCents" => 0.0
-        },
+        # Session totals, not one request: their size says nothing about long context.
+        "tokenUsage" => token_usage(
+          model, input_tokens: totals["input"].to_i, output_tokens: totals["output"].to_i,
+          cache_read_tokens: totals["cached_input"].to_i, reasoning_tokens: totals["reasoning_output"].to_i,
+          single_request: false
+        ),
         "source" => "otlp_metrics"
       } ]
     end
@@ -663,6 +690,7 @@ module Agents
             input_tokens = otlp_number(attrs, "input_token_count").to_i
             output_tokens = otlp_number(attrs, "output_token_count").to_i
             cached_tokens = otlp_number(attrs, "cached_token_count").to_i
+            cache_write_tokens = otlp_number(attrs, "cache_write_token_count").to_i
             reasoning_tokens = otlp_number(attrs, "reasoning_token_count").to_i
             model = otlp_attr(attrs, "model")
 
@@ -671,14 +699,10 @@ module Agents
             events << {
               "model" => model,
               "timestamp" => lr["timeUnixNano"] ? (lr["timeUnixNano"].to_i / 1_000_000).to_s : nil,
-              "tokenUsage" => {
-                "inputTokens" => input_tokens,
-                "outputTokens" => output_tokens,
-                "cacheReadTokens" => cached_tokens,
-                "cacheWriteTokens" => 0,
-                "reasoningTokens" => reasoning_tokens,
-                "totalCents" => 0.0
-              },
+              "tokenUsage" => token_usage(
+                model, input_tokens: input_tokens, output_tokens: output_tokens, cache_read_tokens: cached_tokens,
+                cache_write_tokens: cache_write_tokens, reasoning_tokens: reasoning_tokens
+              ),
               "source" => "otlp"
             }
           end
@@ -759,16 +783,49 @@ module Agents
       {
         "model" => model,
         "timestamp" => timestamp,
-        "tokenUsage" => {
-          "inputTokens" => input_tokens,
-          "outputTokens" => output_tokens,
-          "cacheReadTokens" => cached_tokens,
-          "cacheWriteTokens" => 0,
-          "reasoningTokens" => reasoning_tokens,
-          "totalCents" => 0.0
-        },
+        "tokenUsage" => token_usage(
+          model, input_tokens: input_tokens, output_tokens: output_tokens,
+          cache_read_tokens: cached_tokens, reasoning_tokens: reasoning_tokens
+        ),
         "source" => "mitm"
       }
+    end
+
+    # OpenAI counts cache reads and writes inside input_tokens, and reasoning inside
+    # output_tokens. The platform adds input, output and both cache counts up, so the
+    # cached parts are taken out of the input.
+    def token_usage(model, input_tokens:, output_tokens:, cache_read_tokens:, reasoning_tokens:, cache_write_tokens: 0, single_request: true)
+      uncached_tokens = [ input_tokens - cache_read_tokens - cache_write_tokens, 0 ].max
+
+      {
+        "inputTokens" => uncached_tokens,
+        "outputTokens" => output_tokens,
+        "cacheReadTokens" => cache_read_tokens,
+        "cacheWriteTokens" => cache_write_tokens,
+        "reasoningTokens" => reasoning_tokens,
+        "totalCents" => usage_cost_cents(
+          model, input: uncached_tokens, cache_read: cache_read_tokens, cache_write: cache_write_tokens,
+          output: output_tokens, long_context: single_request && input_tokens > LONG_CONTEXT_THRESHOLD
+        )
+      }
+    end
+
+    def usage_cost_cents(model, input:, cache_read:, cache_write:, output:, long_context:)
+      pricing = MODEL_PRICING[model]
+      unless pricing
+        Rails.logger.warn("[CodexAdapter] no configured pricing for model #{model.inspect}")
+        return 0.0
+      end
+
+      input_cost = (input * pricing[:input]) + (cache_read * pricing[:cache_read]) + (cache_write * pricing[:cache_write])
+      output_cost = output * pricing[:output]
+
+      if long_context && pricing[:long_context]
+        input_cost *= LONG_CONTEXT_INPUT_MULTIPLIER
+        output_cost *= LONG_CONTEXT_OUTPUT_MULTIPLIER
+      end
+
+      ((input_cost + output_cost) / 10_000.0).round(6)
     end
 
     # =========================================================================

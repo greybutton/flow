@@ -486,9 +486,10 @@ module Agents
 
       stat = session.reload.usage_statistic
       assert stat, "UsageStatistic should be created"
-      assert_equal 1000, stat.input_tokens
+      assert_equal 200, stat.input_tokens
       assert_equal 200, stat.output_tokens
       assert_equal 800, stat.cache_read_tokens
+      assert_equal 1200, stat.total_tokens
       assert_equal "otlp_metrics", stat.source
       assert_equal [ "gpt-5.1-codex-mini" ], stat.models
     end
@@ -513,6 +514,28 @@ module Agents
       stat = session.reload.usage_statistic
       assert_equal 1200, stat.input_tokens
       assert_equal 400, stat.output_tokens
+    end
+
+    test "collect_usage prices session totals at the short-context rates" do
+      session = create_terminal_session(agent_type: "codex")
+      mitm_log = build_otlp_mitm_log(
+        token_data: { "input" => 1_000_000, "output" => 10_000, "cached_input" => 900_000 }, model: "gpt-6.2-sol"
+      )
+
+      @adapter.collect_usage(session, { "logs/http.log" => mitm_log })
+
+      assert_equal 39, session.reload.usage_statistic.cost_cents
+    end
+
+    test "collect_usage prices the legacy HTTP responses" do
+      session = create_terminal_session(agent_type: "codex")
+      body = '{"model":"gpt-6.2-sol","usage":{"input_tokens":10000,"input_tokens_details":{"cached_tokens":5000},' \
+             '"output_tokens":1000,"total_tokens":11000}}'
+      mitm_log = mitm_response_line("/backend-api/codex/responses", 200, body)
+
+      @adapter.collect_usage(session, { "logs/http.log" => mitm_log })
+
+      assert_in_delta 2.05, session.reload.usage_statistic.total_cents_precise.to_f, 0.0001
     end
 
     test "collect_usage falls back to legacy HTTP parsing when no OTLP data" do
@@ -579,9 +602,10 @@ module Agents
       assert_equal :ok, result
       stat = session.reload.usage_statistic
       assert stat, "UsageStatistic should be created"
-      assert_equal 1000, stat.input_tokens
+      assert_equal 200, stat.input_tokens
       assert_equal 200, stat.output_tokens
       assert_equal 800, stat.cache_read_tokens
+      assert_equal 1200, stat.total_tokens
       assert_equal "otlp", stat.source
       assert_equal [ "gpt-5.1-codex-mini" ], stat.models
     end
@@ -604,6 +628,69 @@ module Agents
       assert_equal 1200, stat.input_tokens
       assert_equal 400, stat.output_tokens
       assert_equal 2, stat.events_count
+    end
+
+    test "ingest_usage prices uncached input, cache reads, cache writes and output apart" do
+      session = create_terminal_session(agent_type: "codex")
+
+      @adapter.ingest_usage(build_otlp_log_payload(
+        token: session.route_token, input_tokens: 100_000, output_tokens: 10_000,
+        cached_tokens: 60_000, cache_write_tokens: 20_000, reasoning_tokens: 4_000, model: "gpt-6.2-sol"
+      ), session)
+
+      # 20k * $2 + 60k * $0.10 + 20k * $2.50 + 10k * $10, per million
+      stat = session.reload.usage_statistic
+      assert_in_delta 19.6, stat.total_cents_precise.to_f, 0.0001
+      assert_equal 20, stat.cost_cents
+    end
+
+    test "ingest_usage counts cache reads and writes once in the session's tokens" do
+      session = create_terminal_session(agent_type: "codex")
+
+      @adapter.ingest_usage(build_otlp_log_payload(
+        token: session.route_token, input_tokens: 100_000, output_tokens: 10_000,
+        cached_tokens: 60_000, cache_write_tokens: 20_000, model: "gpt-6.2-sol"
+      ), session)
+
+      stat = session.reload.usage_statistic
+      assert_equal [ 20_000, 60_000, 20_000, 10_000 ],
+                   [ stat.input_tokens, stat.cache_read_tokens, stat.cache_write_tokens, stat.output_tokens ]
+      assert_equal 110_000, stat.total_tokens
+    end
+
+    test "ingest_usage adds up the cost of every batch" do
+      session = create_terminal_session(agent_type: "codex")
+      payload = build_otlp_log_payload(
+        token: session.route_token, input_tokens: 10_000, output_tokens: 1_000, model: "gpt-6.2-sol"
+      )
+
+      2.times { @adapter.ingest_usage(payload, session) }
+
+      assert_in_delta 6.0, session.reload.usage_statistic.total_cents_precise.to_f, 0.0001
+    end
+
+    test "ingest_usage bills a request over the long-context threshold at the long-context rates" do
+      { 272_000 => 64.4, 272_001 => 123.8004 }.each do |input_tokens, cents|
+        session = create_terminal_session(agent_type: "codex")
+
+        @adapter.ingest_usage(build_otlp_log_payload(
+          token: session.route_token, input_tokens: input_tokens, output_tokens: 10_000, model: "gpt-6.2-sol"
+        ), session)
+
+        assert_in_delta cents, session.reload.usage_statistic.total_cents_precise.to_f, 0.0001
+      end
+    end
+
+    test "ingest_usage keeps the tokens of a model it has no price for" do
+      session = create_terminal_session(agent_type: "codex")
+
+      @adapter.ingest_usage(build_otlp_log_payload(
+        token: session.route_token, input_tokens: 1000, output_tokens: 200, model: "gpt-unpriced"
+      ), session)
+
+      stat = session.reload.usage_statistic
+      assert_equal 1000, stat.input_tokens
+      assert_equal 0, stat.cost_cents
     end
 
     test "ingest_usage returns accepted when no matching events" do
@@ -992,12 +1079,13 @@ module Agents
       }.to_json
     end
 
-    def build_otlp_log_payload(token:, input_tokens:, output_tokens:, cached_tokens: 0, reasoning_tokens: 0, model: nil)
+    def build_otlp_log_payload(token:, input_tokens:, output_tokens:, cached_tokens: 0, cache_write_tokens: 0, reasoning_tokens: 0, model: nil)
       attrs = [
         { "key" => "event.name", "value" => { "stringValue" => "codex.sse_event" } },
         { "key" => "input_token_count", "value" => { "intValue" => input_tokens } },
         { "key" => "output_token_count", "value" => { "intValue" => output_tokens } },
         { "key" => "cached_token_count", "value" => { "intValue" => cached_tokens } },
+        { "key" => "cache_write_token_count", "value" => { "intValue" => cache_write_tokens } },
         { "key" => "reasoning_token_count", "value" => { "intValue" => reasoning_tokens } }
       ]
       attrs << { "key" => "model", "value" => { "stringValue" => model } } if model
