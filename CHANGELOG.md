@@ -40,6 +40,7 @@ governance, community health — carry none.
 - **Admin**: a company taken off **Managed by Aixle** in the middle of an hour is not billed for the part of that hour it was managed.
 - **Triggers & gates**: for a sender whose domain has no DMARC record, an email trigger reads the signing domain from the whole DKIM identity. An address quoted inside that identity no longer counts as the signer.
 - **Profile**: when a switch for what agents may do as you cannot be saved, the message says why, such as a project you no longer have access to, instead of "Request failed (404)".
+- **Sessions & Runs**: a session no longer watches `node_modules`, `.git` and the other folders its file watcher is meant to skip. The skip list had no effect, so the watcher could take more than 1 GB of the session's memory once a large project had installed its packages, and the session could be stopped for using too much.
 
 ### Removed
 
