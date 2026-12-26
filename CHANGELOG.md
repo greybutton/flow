@@ -17,6 +17,7 @@ governance, community health — carry none.
 
 - **Pages**: a page's agent can move the page's own task to another column, and that column's workflow starts, when its setup step has `board_move_task`. This applies to existing pages too: if a page's setup step already has the tool, anyone who can write in its chat can now ask for a move.
 - **Pages**: a workflow step can show its page to everyone in the company: ask for it in the step's instructions, and the agent passes `shared_with_company` to `page_create` or `page_publish`. A page's own agent cannot change it.
+- **Workflows**: a workflow has a **Runs** tab that lists its own runs, so you no longer look for them in the project's whole list. Filter them by status, sort by cost or duration, and open one from there.
 
 ### Changed
 
@@ -39,6 +40,7 @@ governance, community health — carry none.
 - **Admin**: the part of an hour before a company starts paying shows as trial on the dashboard, not as not billed.
 - **Admin**: a company taken off **Managed by Aixle** in the middle of an hour is not billed for the part of that hour it was managed.
 - **Triggers & gates**: for a sender whose domain has no DMARC record, an email trigger reads the signing domain from the whole DKIM identity. An address quoted inside that identity no longer counts as the signer.
+- **Sessions & Runs**: a long start time, such as "about 11 hours ago", no longer runs into the open icon beside it.
 - **Profile**: when a switch for what agents may do as you cannot be saved, the message says why, such as a project you no longer have access to, instead of "Request failed (404)".
 
 ### Removed
